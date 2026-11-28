@@ -1,0 +1,139 @@
+
+name: PC Remote System - Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Gerar APK Android
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Localizar projeto
+        shell: bash
+        run: |
+          set -e
+
+          if [ ! -f "settings.gradle.kts" ]; then
+            echo "ERRO: settings.gradle.kts não encontrado na raiz."
+            exit 1
+          fi
+
+          if [ ! -f "app/build.gradle.kts" ]; then
+            echo "ERRO: app/build.gradle.kts não encontrado."
+            exit 1
+          fi
+
+          echo "Projeto Android localizado!"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+
+      - name: Configurar Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME"
+
+          if [ -z "$ANDROID_HOME" ]; then
+            echo "Android SDK não encontrado."
+            exit 1
+          fi
+
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Verificar arquivos
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo "Verificando projeto..."
+
+          ls -la
+          ls -la app
+
+          echo "Configurações encontradas."
+
+      - name: Gerar APK Debug
+        id: apk
+        continue-on-error: true
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -o pipefail
+
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            --warning-mode all \
+            :app:assembleDebug \
+            2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Mostrar erro detalhado
+        if: steps.apk.outcome == 'failure'
+        run: |
+          echo "===== CAUSA DA FALHA ====="
+
+          grep -in -A 15 -B 5 \
+            -E "What went wrong|Caused by:|Could not resolve|Could not find|Plugin .* was not found|SDK location not found" \
+            "$RUNNER_TEMP/build.log" | tail -150 || true
+
+          echo "===== FINAL DO LOG ====="
+          tail -100 "$RUNNER_TEMP/build.log" || true
+
+      - name: Verificar APK
+        if: steps.apk.outcome == 'success'
+        run: |
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk" \
+            -type f -name "*.apk" | head -1)
+
+          if [ -z "$APK" ]; then
+            echo "APK não foi encontrado."
+            exit 1
+          fi
+
+          echo "APK gerado: $APK"
+
+      - name: Publicar APK
+        if: steps.apk.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PC-Remote-System-APK
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Salvar log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PC-Remote-System-Log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+
+      - name: Encerrar com erro
+        if: steps.apk.outcome == 'failure'
+        run: |
+          echo "A compilação falhou. Consulte PC-Remote-System-Log."
+          exit 1
