@@ -1,0 +1,157 @@
+
+name: APK Python + Java
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compilar APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Localizar Android SDK
+        shell: bash
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          if [ ! -d "$SDK" ]; then
+            echo "Android SDK não encontrado"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Instalar componentes Android
+        shell: bash
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
+            -name sdkmanager -type f | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager não encontrado"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$SDK" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Verificar estrutura
+        shell: bash
+        run: |
+          set -e
+
+          echo "Verificando arquivos..."
+
+          for file in \
+            settings.gradle \
+            build.gradle \
+            app/build.gradle \
+            app/src/main/AndroidManifest.xml \
+            app/src/main/python/main.py
+          do
+            if [ ! -f "$file" ]; then
+              echo "Arquivo ausente: $file"
+              exit 1
+            fi
+          done
+
+          echo "Estrutura verificada!"
+
+      - name: Verificar ambiente
+        run: |
+          java -version
+          python --version
+          gradle --version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Compilar APK
+        id: build
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -o pipefail
+
+          gradle assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            --warning-mode all \
+            --build-cache \
+            2>&1 | tee build.log
+
+      - name: Diagnosticar falha
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "===== DIAGNÓSTICO ====="
+          grep -in -A 10 -B 4 \
+            -E "FAILURE:|What went wrong|Caused by:|Could not|Exception|Error:" \
+            build.log | tail -n 150 || true
+
+      - name: Verificar APK
+        if: steps.build.outcome == 'success'
+        run: |
+          find app/build/outputs/apk -name "*.apk" -type f
+
+          test -n "$(find app/build/outputs/apk \
+            -name '*.apk' -type f -print -quit)"
+
+      - name: Enviar APK
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: APK-Python-Java
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Enviar log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Log-Build
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Finalizar com status correto
+        if: always() && steps.build.outcome == 'failure'
+        run: |
+          echo "A compilação falhou. Consulte o artefato Log-Build."
+          exit 1
