@@ -44,7 +44,7 @@ fun Gauge(title: String, percent: Double?, color: Color = Neon, size: Dp = 96.dp
     val anim by animateFloatAsState(((percent ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f), tween(400), label = "gauge")
     SpbCard {
         Text(title, color = Muted, fontSize = 12.sp)
-        Box(Modifier.align(Alignment.CenterHorizontally).size(size), contentAlignment = Alignment.Center) {
+       Box(    Modifier.fillMaxWidth().height(size),    contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(size)) {
                 val sw = 10.dp.toPx()
                 drawArc(Color(0xFF222A35), 135f, 270f, false, Offset(sw / 2, sw / 2), Size(this.size.width - sw, this.size.height - sw), style = Stroke(sw, cap = StrokeCap.Round))
